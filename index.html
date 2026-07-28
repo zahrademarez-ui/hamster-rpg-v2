@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hamster RPG 3D - Épée & Rats</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #96e0ff; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; user-select: none; }
+        #ui {
+            position: absolute; top: 15px; left: 15px; color: white;
+            background: rgba(0,0,0,0.65); padding: 15px 22px; border-radius: 12px;
+            pointer-events: none; box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+        #health-bar-container {
+            width: 200px; height: 18px; background: #444; border-radius: 9px;
+            overflow: hidden; margin-top: 8px; border: 2px solid #222;
+        }
+        #health-bar {
+            width: 100%; height: 100%; background: linear-gradient(90deg, #ff416c, #ff4b2b);
+            transition: width 0.2s ease-out;
+        }
+        #damage-flash {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255, 0, 0, 0.3); pointer-events: none; opacity: 0;
+            transition: opacity 0.15s ease-out;
+        }
+    </style>
+    <!-- Chargement de Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+<div id="damage-flash"></div>
+
+<div id="ui">
+    <h2 style="margin:0 0 5px 0;">⚔️ Hamster Warrior</h2>
+    <b>Déplacement :</b> ZQSD / Flèches<br>
+    <b>Sauter :</b> Espace<br>
+    <b>Attaquer :</b> Clic Droit ou Touche E<br>
+    <b>Caméra :</b> Clic gauche + glisser
+    <div id="health-bar-container">
+        <div id="health-bar"></div>
+    </div>
+    <div style="margin-top: 8px; font-weight: bold; color: #ffd700;" id="score-text">Rats éliminés : 0 / 15</div>
+</div>
+
+<script>
+// Desactiver le menu contextuel du clic droit pour l'attaque
+window.addEventListener('contextmenu', e => e.preventDefault());
+
+// --- 1. INITIALISATION DE LA SCÈNE ET DU RENDU ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x96e0ff);
+scene.fog = new THREE.FogExp2(0x96e0ff, 0.01);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// --- 2. LUMIÈRES ---
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambientLight);
+
+const sunLight = new THREE.DirectionalLight(0xffffff, 1.0);
+sunLight.position.set(30, 50, 30);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.width = 2048;
+sunLight.shadow.mapSize.height = 2048;
+sunLight.shadow.camera.near = 0.5;
+sunLight.shadow.camera.far = 200;
+sunLight.shadow.camera.left = -50;
+sunLight.shadow.camera.right = 50;
+sunLight.shadow.camera.top = 50;
+sunLight.shadow.camera.bottom = -50;
+scene.add(sunLight);
+
+// --- 3. TERRAIN & MONTAGNES ---
+const groundSize = 100;
+const groundGeo = new THREE.PlaneGeometry(groundSize * 2, groundSize * 2);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x4e9f3d, roughness: 0.8 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Ceinture de montagnes
+const mountainCount = 50;
+const m_geo = new THREE.ConeGeometry(1, 1, 6);
+const m_mat = new THREE.MeshStandardMaterial({ color: 0x666666, roughness: 0.9 });
+const mountInst = new THREE.InstancedMesh(m_geo, m_mat, mountainCount);
+mountInst.castShadow = true;
+mountInst.receiveShadow = true;
+
+const dummy = new THREE.Object3D();
+for (let i = 0; i < mountainCount; i++) {
+    const angle = (i / mountainCount) * Math.PI * 2;
+    const dist = groundSize + 15 + Math.random() * 15;
+    const scaleY = 25 + Math.random() * 25;
+    const scaleXZ = 15 + Math.random() * 15;
+    
+    dummy.position.set(Math.cos(angle) * dist, scaleY * 0.5 - 2, Math.sin(angle) * dist);
+    dummy.scale.set(scaleXZ, scaleY, scaleXZ);
+    dummy.rotation.y = Math.random() * Math.PI;
+    dummy.updateMatrix();
+    mountInst.setMatrixAt(i, dummy.matrix);
+}
+scene.add(mountInst);
+
+// --- 4. CRÉATION DU HAMSTER WARRIOR ---
+const hamsterGroup = new THREE.Group();
+
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe67e22, roughness: 0.45 });
+const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 });
+const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+const pinkMat = new THREE.MeshStandardMaterial({ color: 0xffb6c1, roughness: 0.5 });
+
+// Corps dodu
+const bodyGeo = new THREE.SphereGeometry(0.85, 32, 24);
+const body = new THREE.Mesh(bodyGeo, bodyMat);
+body.position.y = 0.65;
+body.scale.set(1.1, 1.25, 1);
+body.castShadow = true;
+hamsterGroup.add(body);
+
+// Joues & Ventre
+const cheekGeo = new THREE.SphereGeometry(0.3, 24, 16);
+const cheekL = new THREE.Mesh(cheekGeo, bodyMat);
+cheekL.position.set(-0.4, 0.65, 0.75);
+cheekL.scale.set(1.2, 1, 1.1);
+hamsterGroup.add(cheekL);
+
+const cheekR = cheekL.clone();
+cheekR.position.x = 0.4;
+hamsterGroup.add(cheekR);
+
+const bellyGeo = new THREE.SphereGeometry(0.7, 24, 16);
+const belly = new THREE.Mesh(bellyGeo, whiteMat);
+belly.position.set(0, 0.5, 0.4);
+belly.scale.set(0.95, 1.1, 0.5);
+hamsterGroup.add(belly);
+
+// Oreilles & Yeux
+const earGeo = new THREE.SphereGeometry(0.25, 16, 16);
+const earL = new THREE.Mesh(earGeo, pinkMat);
+earL.position.set(-0.55, 1.35, -0.1);
+earL.scale.set(0.7, 1.2, 0.6);
+earL.rotation.z = -Math.PI / 10;
+hamsterGroup.add(earL);
+
+const earR = earL.clone();
+earR.position.x = 0.55;
+earR.rotation.z = Math.PI / 10;
+hamsterGroup.add(earR);
+
+const eyeGeo = new THREE.SphereGeometry(0.12, 16, 12);
+const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+eyeL.position.set(-0.35, 1.0, 0.85);
+hamsterGroup.add(eyeL);
+
+const eyeR = eyeL.clone();
+eyeR.position.x = 0.35;
+hamsterGroup.add(eyeR);
+
+// --- ÉPEE EN BOIS (ATTACHÉE À LA PATTE DROITE) ---
+const rightArmGroup = new THREE.Group();
+rightArmGroup.position.set(0.55, 0.55, 0.4); // Emplacement de la main droite
+
+const pawGeo = new THREE.SphereGeometry(0.15, 12, 10);
+const rightPaw = new THREE.Mesh(pawGeo, whiteMat);
+rightArmGroup.add(rightPaw);
+
+// Épée
+const swordGroup = new THREE.Group();
+
+// Lame en bois
+const bladeGeo = new THREE.BoxGeometry(0.1, 1.2, 0.2);
+const woodMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.7 });
+const blade = new THREE.Mesh(bladeGeo, woodMat);
+blade.position.y = 0.6;
+blade.castShadow = true;
+swordGroup.add(blade);
+
+// Garde de l'épée
+const guardGeo = new THREE.BoxGeometry(0.35, 0.08, 0.15);
+const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.8 });
+const guard = new THREE.Mesh(guardGeo, darkWoodMat);
+guard.position.y = 0.1;
+swordGroup.add(guard);
+
+// Manche
+const hiltGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.3);
+const hilt = new THREE.Mesh(hiltGeo, darkWoodMat);
+hilt.position.y = -0.1;
+swordGroup.add(hilt);
+
+swordGroup.rotation.x = Math.PI / 3; // Inclinée vers l'avant par défaut
+rightArmGroup.add(swordGroup);
+hamsterGroup.add(rightArmGroup);
+
+scene.add(hamsterGroup);
+
+// --- 5. CRÉATION DES ENNEMIS (RATS) ---
+const rats = [];
+const ratCount = 15;
+
+function createRat() {
+    const ratGroup = new THREE.Group();
+
+    // Corps du rat (gris sombre)
+    const ratBodyMat = new THREE.MeshStandardMaterial({ color: 0x4a4a4a, roughness: 0.6 });
+    const ratBodyGeo = new THREE.SphereGeometry(0.5, 16, 12);
+    const ratBody = new THREE.Mesh(ratBodyGeo, ratBodyMat);
+    ratBody.position.y = 0.35;
+    ratBody.scale.set(0.8, 0.7, 1.3);
+    ratBody.castShadow = true;
+    ratGroup.add(ratBody);
+
+    // Tête pointue
+    const headGeo = new THREE.ConeGeometry(0.3, 0.6, 12);
+    const head = new THREE.Mesh(headGeo, ratBodyMat);
+    head.rotation.x = -Math.PI / 2;
+    head.position.set(0, 0.35, 0.7);
+    ratGroup.add(head);
+
+    // Yeux rouges agressifs
+    const redEyeMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+    const ratEyeGeo = new THREE.SphereGeometry(0.06, 8, 8);
+    const eyeL = new THREE.Mesh(ratEyeGeo, redEyeMat);
+    eyeL.position.set(-0.15, 0.45, 0.75);
+    ratGroup.add(eyeL);
+
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.15;
+    ratGroup.add(eyeR);
+
+    // Queue rose
+    const tailGeo = new THREE.CylinderGeometry(0.03, 0.01, 1.2);
+    const tailMat = new THREE.MeshStandardMaterial({ color: 0xffb6c1, roughness: 0.5 });
+    const tail = new THREE.Mesh(tailGeo, tailMat);
+    tail.rotation.x = Math.PI / 3;
+    tail.position.set(0, 0.2, -0.9);
+    ratGroup.add(tail);
+
+    return ratGroup;
+}
+
+// Spawner les rats aléatoirement sur la carte
+for (let i = 0; i < ratCount; i++) {
+    const ratMesh = createRat();
+    let x, z;
+    do {
+        x = (Math.random() - 0.5) * (groundSize * 1.5);
+        z = (Math.random() - 0.5) * (groundSize * 1.5);
+    } while (Math.hypot(x, z) < 12); // Éviter de spawner sur le hamster au début
+
+    ratMesh.position.set(x, 0, z);
+    scene.add(ratMesh);
+
+    rats.push({
+        mesh: ratMesh,
+        hp: 2,
+        speed: 4.5 + Math.random() * 2,
+        isHit: false,
+        hitTimer: 0
+    });
+}
+
+// --- 6. STATS & VARIABLES DE JEU ---
+let playerHP = 100;
+let killedRats = 0;
+let hamsterPos = new THREE.Vector3(0, 0.15, 0);
+let velocityY = 0;
+let isGrounded = false;
+const gravity = -30;
+const jumpForce = 12;
+const speed = 12;
+
+// Variables Attaque
+let isAttacking = false;
+let attackTimer = 0;
+const attackDuration = 0.25; // Durée du coup de sabre
+
+const keys = {};
+window.addEventListener('keydown', (e) => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key.toLowerCase() === 'e' && !isAttacking) triggerAttack();
+});
+window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+
+window.addEventListener('mousedown', (e) => {
+    if (e.button === 2 && !isAttacking) { // Clic Droit
+        triggerAttack();
+    }
+});
+
+function triggerAttack() {
+    isAttacking = true;
+    attackTimer = 0;
+}
+
+// --- 7. CAMÉRA TPS ---
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+let cameraAngleX = -Math.PI / 2;
+let cameraAngleY = 0.25;
+const cameraDistance = 8;
+
+let isMouseDown = false;
+let previousMouseX = 0;
+let previousMouseY = 0;
+
+window.addEventListener('mousedown', (e) => {
+    if (e.button === 0) { // Clic Gauche
+        isMouseDown = true;
+        previousMouseX = e.clientX;
+        previousMouseY = e.clientY;
+    }
+});
+window.addEventListener('mouseup', () => isMouseDown = false);
+window.addEventListener('mousemove', (e) => {
+    if (isMouseDown) {
+        cameraAngleX -= (e.clientX - previousMouseX) * 0.006;
+        cameraAngleY += (e.clientY - previousMouseY) * 0.005;
+        cameraAngleY = Math.max(0.1, Math.min(Math.PI / 2.3, cameraAngleY));
+        previousMouseX = e.clientX;
+        previousMouseY = e.clientY;
+    }
+});
+
+// --- 8. BOUCLE PRINCIPALE DE JEU ---
+const clock = new THREE.Clock();
+
+function animate() {
+    requestAnimationFrame(animate);
+    const delta = clock.getDelta();
+
+    // Déplacement Hamster
+    let inputX = 0;
+    let inputZ = 0;
+    if (keys['z'] || keys['w'] || keys['arrowup']) inputZ -= 1;
+    if (keys['s'] || keys['arrowdown']) inputZ += 1;
+    if (keys['q'] || keys['a'] || keys['arrowleft']) inputX -= 1;
+    if (keys['d'] || keys['arrowright']) inputX += 1;
+
+    const moveDir = new THREE.Vector3(inputX, 0, inputZ).normalize();
+
+    if (moveDir.length() > 0) {
+        const targetX = moveDir.x * Math.cos(cameraAngleX) + moveDir.z * Math.sin(cameraAngleX);
+        const targetZ = -moveDir.x * Math.sin(cameraAngleX) + moveDir.z * Math.cos(cameraAngleX);
+
+        hamsterPos.x += targetX * speed * delta;
+        hamsterPos.z += targetZ * speed * delta;
+
+        hamsterPos.x = Math.max(-groundSize + 5, Math.min(groundSize - 5, hamsterPos.x));
+        hamsterPos.z = Math.max(-groundSize + 5, Math.min(groundSize - 5, hamsterPos.z));
+
+        const targetRotation = Math.atan2(targetX, targetZ);
+        let diff = targetRotation - hamsterGroup.rotation.y;
+        if (diff > Math.PI) diff -= Math.PI * 2;
+        if (diff < -Math.PI) diff += Math.PI * 2;
+        hamsterGroup.rotation.y += diff * 0.15;
+    }
+
+    // Saut
+    if ((keys[' '] || keys['space']) && isGrounded) {
+        velocityY = jumpForce;
+        isGrounded = false;
+    }
+
+    velocityY += gravity * delta;
+    hamsterPos.y += velocityY * delta;
+
+    if (hamsterPos.y <= 0) {
+        hamsterPos.y = 0;
+        velocityY = 0;
+        isGrounded = true;
+    }
+
+    hamsterGroup.position.copy(hamsterPos);
+
+    // --- ANIMATION D'ATTAQUE (COUP D'ÉPÉE) ---
+    if (isAttacking) {
+        attackTimer += delta;
+        const progress = attackTimer / attackDuration;
+
+        if (progress <= 1) {
+            // Animation de coup d'épée en demi-cercle
+            rightArmGroup.rotation.y = -Math.sin(progress * Math.PI) * 2.2;
+            rightArmGroup.rotation.x = Math.sin(progress * Math.PI) * 0.8;
+
+            // Détection de collision Épée -> Rats
+            const attackRange = 2.5;
+            rats.forEach((rat) => {
+                if (rat.hp > 0 && !rat.isHit) {
+                    const dist = hamsterPos.distanceTo(rat.mesh.position);
+                    if (dist < attackRange) {
+                        rat.hp -= 1;
+                        rat.isHit = true;
+                        rat.hitTimer = 0.2; // Clignotement rouge
+
+                        // Recul du rat
+                        const pushDir = rat.mesh.position.clone().sub(hamsterPos).normalize();
+                        rat.mesh.position.addScaledVector(pushDir, 1.5);
+
+                        if (rat.hp <= 0) {
+                            scene.remove(rat.mesh);
+                            killedRats++;
+                            document.getElementById('score-text').innerText = `Rats éliminés : ${killedRats} / 15`;
+                        }
+                    }
+                }
+            });
+        } else {
+            isAttacking = false;
+            rightArmGroup.rotation.set(0, 0, 0);
+            rats.forEach(r => r.isHit = false); // Reset hit state
+        }
+    }
+
+    // --- IA DES RATS (ATTAQUE ET DÉPLACEMENT) ---
+    rats.forEach((rat) => {
+        if (rat.hp <= 0) return;
+
+        // Clignotement en cas de dégât
+        if (rat.hitTimer > 0) {
+            rat.hitTimer -= delta;
+        }
+
+        const distToPlayer = rat.mesh.position.distanceTo(hamsterPos);
+
+        // Si le rat détecte le hamster (portée de 25m)
+        if (distToPlayer < 25) {
+            const dir = hamsterPos.clone().sub(rat.mesh.position).normalize();
+            rat.mesh.position.x += dir.x * rat.speed * delta;
+            rat.mesh.position.z += dir.z * rat.speed * delta;
+
+            // Orienter le rat vers le hamster
+            rat.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+
+            // Le rat attaque s'il touche le hamster
+            if (distToPlayer < 1.2 && playerHP > 0) {
+                playerHP -= 15 * delta; // Dégâts continus
+                document.getElementById('health-bar').style.width = `${Math.max(0, playerHP)}%`;
+                
+                // Flash rouge d'impact
+                const flash = document.getElementById('damage-flash');
+                flash.style.opacity = '0.4';
+                setTimeout(() => flash.style.opacity = '0', 100);
+
+                if (playerHP <= 0) {
+                    alert("Game Over ! Le hamster a été submergé par les rats 🐀");
+                    location.reload();
+                }
+            }
+        }
+    });
+
+    // Caméra TPS
+    const camTargetX = hamsterPos.x + Math.sin(cameraAngleX) * Math.cos(cameraAngleY) * cameraDistance;
+    const camTargetY = hamsterPos.y + Math.sin(cameraAngleY) * cameraDistance + 1.0;
+    const camTargetZ = hamsterPos.z + Math.cos(cameraAngleX) * Math.cos(cameraAngleY) * cameraDistance;
+
+    camera.position.x += (camTargetX - camera.position.x) * 0.1;
+    camera.position.y += (camTargetY - camera.position.y) * 0.1;
+    camera.position.z += (camTargetZ - camera.position.z) * 0.1;
+    camera.lookAt(hamsterPos.x, hamsterPos.y + 1, hamsterPos.z);
+
+    renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+
+</body>
+</html>
